@@ -1,9 +1,9 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Card from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
-import { ProjectChatService } from '@/services/projectChat.service';
+import { CHAT_PAGE_SIZE, ProjectChatService } from '@/services/projectChat.service';
 import { ProjectMessage } from '@/types';
 import { useAuth } from '@/hooks/useAuth';
 
@@ -25,8 +25,17 @@ export default function ProjectChat({ projectId, projectName }: ProjectChatProps
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  // Highest message id returned by a *fetch*. Every fetch returns all messages after
+  // the cursor, so advancing it only from fetch results means no teammate's message
+  // can be skipped. Messages we send are shown immediately but do not move it.
   const latestMessageId = useRef(0);
   const messageListEnd = useRef<HTMLDivElement>(null);
+  const scrollRegion = useRef<HTMLDivElement>(null);
+  // Older history is loaded on request; keep the reader's place while it is prepended.
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
+  const newestRendered = useRef(0);
   const messageInput = useRef<HTMLTextAreaElement>(null);
 
   const loadMessages = useCallback(async (afterId?: number) => {
@@ -34,14 +43,18 @@ export default function ProjectChat({ projectId, projectName }: ProjectChatProps
       const response = await ProjectChatService.getMessages(projectId, afterId);
       if (response.success && response.data) {
         if (afterId !== undefined && response.data.length === 0) return;
+        const fetched = response.data;
+        const fetchedMax = fetched.reduce((max, message) => Math.max(max, message.id), 0);
+        latestMessageId.current = afterId === undefined ? fetchedMax : Math.max(latestMessageId.current, fetchedMax);
         setMessages((current) => {
-          const allMessages = afterId === undefined ? response.data! : [...current, ...response.data!];
-          const uniqueMessages = Array.from(new Map(allMessages.map((message) => [message.id, message])).values())
+          const allMessages = afterId === undefined ? fetched : [...current, ...fetched];
+          return Array.from(new Map(allMessages.map((message) => [message.id, message])).values())
             .sort((left, right) => left.id - right.id);
-          latestMessageId.current = uniqueMessages[uniqueMessages.length - 1]?.id || 0;
-          return uniqueMessages;
         });
-        if (afterId === undefined) setError('');
+        if (afterId === undefined) {
+          setError('');
+          setHasOlder(fetched.length >= CHAT_PAGE_SIZE);
+        }
       }
     } catch (err: unknown) {
       if (afterId === undefined) {
@@ -54,15 +67,51 @@ export default function ProjectChat({ projectId, projectName }: ProjectChatProps
   }, [projectId]);
 
   useEffect(() => {
-    void loadMessages();
+    // Initial load and polling both run from timer callbacks (state updates after the request settles).
+    const initial = window.setTimeout(() => void loadMessages(), 0);
     const timer = window.setInterval(() => {
       void loadMessages(latestMessageId.current || undefined);
     }, 4000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
   }, [loadMessages]);
 
-  useEffect(() => {
-    messageListEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  async function loadOlder() {
+    const oldest = messages[0]?.id;
+    if (!oldest || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const response = await ProjectChatService.getMessages(projectId, undefined, oldest);
+      if (response.success && response.data) {
+        const older = response.data;
+        const region = scrollRegion.current;
+        if (region) scrollAnchor.current = { height: region.scrollHeight, top: region.scrollTop };
+        setMessages((current) => Array.from(new Map([...older, ...current].map((message) => [message.id, message])).values())
+          .sort((left, right) => left.id - right.id));
+        setHasOlder(older.length >= CHAT_PAGE_SIZE);
+      }
+    } catch {
+      setError('Could not load earlier messages. Please try again.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  useLayoutEffect(() => {
+    const region = scrollRegion.current;
+    if (scrollAnchor.current && region) {
+      // Older messages were prepended: keep the same message under the reader's eyes.
+      region.scrollTop = region.scrollHeight - scrollAnchor.current.height + scrollAnchor.current.top;
+      scrollAnchor.current = null;
+      return;
+    }
+    const newest = messages[messages.length - 1]?.id ?? 0;
+    if (newest > newestRendered.current) {
+      newestRendered.current = newest;
+      messageListEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
   }, [messages]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -78,12 +127,12 @@ export default function ProjectChat({ projectId, projectName }: ProjectChatProps
         setError(response.message || 'Could not send your message.');
         return;
       }
-      setMessages((current) => {
-        const next = Array.from(new Map([...current, response.data!].map((message) => [message.id, message])).values())
-          .sort((left, right) => left.id - right.id);
-        latestMessageId.current = Math.max(latestMessageId.current, response.data!.id);
-        return next;
-      });
+      setMessages((current) =>
+        Array.from(new Map([...current, response.data!].map((message) => [message.id, message])).values())
+          .sort((left, right) => left.id - right.id)
+      );
+      // Pick up anything teammates posted before our message, without waiting for the next poll.
+      void loadMessages(latestMessageId.current || undefined);
       setDraft('');
       if (messageInput.current) messageInput.current.style.height = '48px';
     } catch (err: unknown) {
@@ -109,8 +158,20 @@ export default function ProjectChat({ projectId, projectName }: ProjectChatProps
         </div>
       </div>
 
-      <div className="chat-scroll flex h-[min(55vh,480px)] min-h-[260px] flex-none flex-col overflow-y-auto px-4 py-5 sm:px-6" role="log" aria-live="polite" aria-label="Project group chat messages">
+      <div ref={scrollRegion} className="chat-scroll flex h-[min(55vh,480px)] min-h-[260px] flex-none flex-col overflow-y-auto px-4 py-5 sm:px-6" role="log" aria-live="polite" aria-label="Project group chat messages">
         <div className="mt-auto w-full space-y-3">
+          {!loading && hasOlder && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => void loadOlder()}
+                disabled={loadingOlder}
+                className="rounded-full border px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-60"
+              >
+                {loadingOlder ? 'Loading…' : 'Load earlier messages'}
+              </button>
+            </div>
+          )}
           {loading ? (
             <p className="py-16 text-center text-sm text-gray-400">Loading conversation…</p>
           ) : error && messages.length === 0 ? (

@@ -13,6 +13,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Next.js 16.5 writes AGENTS.md and upgrade notes into the project on `next dev`; keep the working tree clean.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   reactStrictMode: true,
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];

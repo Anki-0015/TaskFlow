@@ -6,7 +6,7 @@ import { Task } from '@/types';
 import { Select } from '@/components/ui/index';
 import Avatar from '@/components/ui/Avatar';
 import { formatDate } from '@/utils/date';
-import { canManageTask } from '@/utils/taskPermissions';
+import { canDeleteTask, canEditTask } from '@/utils/taskPermissions';
 import {
   BOARD_COLUMNS,
   BoardSort,
@@ -378,6 +378,7 @@ export default function TaskBoard({
                     onMove={(status) => void moveTask(task, status)}
                     onEdit={onEditTask}
                     onDelete={onDeleteTask}
+                    currentUserId={currentUserId}
                   />
                 ))}
 
@@ -436,12 +437,14 @@ interface BoardCardProps {
   onMove: (status: TaskStatus) => void;
   onEdit?: (task: Task) => void;
   onDelete?: (task: Task) => void;
+  currentUserId?: number;
 }
 
-function BoardCard({ task, today, pending, dragging, showProject, onDragStart, onDragEnd, onMove, onEdit, onDelete }: BoardCardProps) {
+function BoardCard({ task, today, pending, dragging, showProject, onDragStart, onDragEnd, onMove, onEdit, onDelete, currentUserId }: BoardCardProps) {
   const targets = pending ? [] : moveTargets(task);
   const draggable = targets.length > 0;
-  const canEdit = canManageTask(task);
+  const canEdit = canEditTask(task, currentUserId);
+  const canDelete = canDeleteTask(task, currentUserId);
   const dueState = getDueState(task, today);
   const done = task.status === 'COMPLETED';
 
@@ -511,7 +514,7 @@ function BoardCard({ task, today, pending, dragging, showProject, onDragStart, o
         </span>
       </div>
 
-      {(targets.length > 0 || pending || (canEdit && (onEdit || onDelete))) && (
+      {(targets.length > 0 || pending || (canEdit && onEdit) || (canDelete && onDelete)) && (
         <div className="mt-3 flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
           <div className="-ml-2 flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
             {pending && <span className="ml-2 h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent text-gray-400" aria-label="Saving" />}
@@ -547,7 +550,7 @@ function BoardCard({ task, today, pending, dragging, showProject, onDragStart, o
                 <Icon path={ICONS.edit} />
               </button>
             )}
-            {canEdit && onDelete && (
+            {canDelete && onDelete && (
               <button
                 type="button"
                 onClick={() => onDelete(task)}

@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci-root-password"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_USER: root
+      DB_PASSWORD: ci-root-password
+      DB_NAME: taskflow
+      # Disposable CI-only bootstrap account; it makes the seed run with shifted user IDs.
+      ADMIN_NAME: CI Administrator
+      ADMIN_EMAIL: ci-admin@ci.invalid
+      ADMIN_USERNAME: ci_admin
+      ADMIN_PASSWORD: ci-only-bootstrap-password-0001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Database setup creates the database and is repeatable
+        run: npm run db:setup && npm run db:setup
+      - name: Admin demotion survives a rerun of setup
+        run: |
+          mysql -h 127.0.0.1 -uroot -p"$DB_PASSWORD" taskflow -e "UPDATE users SET role='member' WHERE username='ci_admin'"
+          npm run db:setup
+          test "$(mysql -h 127.0.0.1 -uroot -p"$DB_PASSWORD" -N taskflow -e "SELECT role FROM users WHERE username='ci_admin'")" = member
+      - name: Demo seed loads with consistent data
+        run: |
+          mysql -h 127.0.0.1 -uroot -p"$DB_PASSWORD" < ../database/seed.sql
+          q() { mysql -h 127.0.0.1 -uroot -p"$DB_PASSWORD" -N taskflow -e "$1"; }
+          test "$(q "SELECT u.username FROM projects p JOIN users u ON u.id = p.created_by WHERE p.name = 'Website Redesign'")" = alice
+          test "$(q "SELECT COUNT(*) FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.assigned_to IS NOT NULL AND t.assigned_to <> p.created_by AND NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = t.assigned_to AND pm.role <> 'VIEWER')")" = 0
+          test "$(q "SELECT COUNT(*) FROM project_invitations i WHERE i.status = 'ACCEPTED' AND NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = i.project_id AND pm.user_id = i.invited_user_id)")" = 0
+          test "$(q "SELECT COUNT(*) FROM tasks WHERE status = 'COMPLETED' AND completed_at IS NULL")" = 0
+      - name: One pending invitation per user and project
+        run: |
+          q() { mysql -h 127.0.0.1 -uroot -p"$DB_PASSWORD" -N taskflow -e "$1"; }
+          ! q "INSERT INTO project_invitations (project_id, invited_user_id, invited_by) SELECT project_id, invited_user_id, invited_by FROM project_invitations WHERE status = 'PENDING' LIMIT 1"

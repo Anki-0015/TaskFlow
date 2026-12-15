@@ -27,9 +27,9 @@ const statusOptions = [
 
 function initialFormValues(initial?: Project | null) {
   const startDate = initial?.start_date?.slice(0, 10) || (initial ? '' : toDateInputValue(new Date()));
-  let endDate = initial?.end_date?.slice(0, 10) || '';
-  if (!initial) endDate = addDaysToDateInput(startDate, 1);
-  else if (startDate && (!endDate || endDate <= startDate)) endDate = addDaysToDateInput(startDate, 1);
+  // No end date unless the user picks one: task due dates must fall inside the
+  // project's dates, so a guessed deadline would silently restrict every task.
+  const endDate = initial?.end_date?.slice(0, 10) || '';
   return {
     name: initial?.name || '',
     description: initial?.description || '',
@@ -50,7 +50,8 @@ export default function ProjectForm({ isOpen, onClose, onSuccess, initial }: Pro
     setForm((prev) => {
       if (key === 'start_date') {
         const minimumEnd = value ? addDaysToDateInput(value, 1) : '';
-        return { ...prev, start_date: value, end_date: minimumEnd && (!prev.end_date || prev.end_date <= value) ? minimumEnd : prev.end_date };
+        // Push a set end date forward if it would fall on/before the new start; leave an empty one empty.
+        return { ...prev, start_date: value, end_date: minimumEnd && prev.end_date && prev.end_date <= value ? minimumEnd : prev.end_date };
       }
       return { ...prev, [key]: value };
     });

@@ -35,6 +35,8 @@ export interface Task {
   status: 'TODO' | 'IN_PROGRESS' | 'COMPLETED';
   due_date?: string | null;
   completed_at?: string | null;
+  /** Incremented on every write; used to detect concurrent edits. */
+  version?: number;
   created_by: number;
   assigned_to?: number | null;
   current_user_project_role?: 'MANAGER' | 'MEMBER' | 'VIEWER';
@@ -47,6 +49,8 @@ export interface JwtPayload {
   email: string;
   role: string;
   session_version: number;
+  /** Unique session id; logout revokes it. */
+  jti?: string;
 }
 
 export interface ApiResponse<T = unknown> {

@@ -2,6 +2,12 @@ CREATE DATABASE IF NOT EXISTS taskflow CHARACTER SET utf8mb4 COLLATE utf8mb4_uni
 
 USE taskflow;
 
+-- One-time setup steps that must not be repeated on every start.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  name       VARCHAR(191) NOT NULL PRIMARY KEY,
+  applied_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS users (
   id           INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   name         VARCHAR(100)  NOT NULL,
@@ -17,6 +23,14 @@ CREATE TABLE IF NOT EXISTS users (
   CONSTRAINT uq_users_email UNIQUE (email),
   CONSTRAINT uq_users_username UNIQUE (username),
   INDEX idx_users_email (email)
+) ENGINE=InnoDB;
+
+
+-- Sessions ended by logout before their token expires (one row per signed-out session).
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+  jti        CHAR(36) NOT NULL PRIMARY KEY,
+  expires_at DATETIME NOT NULL,
+  INDEX idx_revoked_sessions_expiry (expires_at)
 ) ENGINE=InnoDB;
 
 
@@ -71,6 +85,10 @@ CREATE TABLE IF NOT EXISTS project_invitations (
   status ENUM('PENDING', 'ACCEPTED', 'DECLINED') NOT NULL DEFAULT 'PENDING',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   responded_at DATETIME DEFAULT NULL,
+  -- 1 while PENDING, NULL afterwards: allows one open invitation per user and
+  -- project while keeping any number of historical responses.
+  pending_flag TINYINT AS (IF(status = 'PENDING', 1, NULL)) STORED,
+  CONSTRAINT uq_project_invitations_pending UNIQUE (project_id, invited_user_id, pending_flag),
   CONSTRAINT fk_project_invitations_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
   CONSTRAINT fk_project_invitations_user FOREIGN KEY (invited_user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_project_invitations_inviter FOREIGN KEY (invited_by) REFERENCES users(id) ON DELETE CASCADE,
@@ -100,6 +118,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   status       ENUM('TODO', 'IN_PROGRESS', 'COMPLETED') NOT NULL DEFAULT 'TODO',
   due_date     DATE          DEFAULT NULL,
   completed_at DATETIME      DEFAULT NULL,
+  version      INT UNSIGNED  NOT NULL DEFAULT 0,
   created_by   INT UNSIGNED  NOT NULL,
   assigned_to  INT UNSIGNED  DEFAULT NULL,
   created_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,

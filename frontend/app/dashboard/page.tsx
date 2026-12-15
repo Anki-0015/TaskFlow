@@ -174,6 +174,11 @@ export default function DashboardPage() {
   const today = data?.today ?? '';
   const t = data?.tasks;
   const completionRate = t && t.total ? Math.round((t.completed / t.total) * 100) : 0;
+  // Same period as the API's completed_last_7_days: local midnight six days ago until now.
+  const completedWeekStartDate = new Date();
+  completedWeekStartDate.setHours(0, 0, 0, 0);
+  completedWeekStartDate.setDate(completedWeekStartDate.getDate() - 6);
+  const completedWeekStart = completedWeekStartDate.toISOString();
   const isNewWorkspace = data && data.projects.total === 0;
 
   const summary = !t
@@ -251,7 +256,7 @@ export default function DashboardPage() {
                 value={t.completed_last_7_days}
                 detail="Completed in the last 7 days"
                 tone="success"
-                href="/tasks?status=COMPLETED"
+                href={`/tasks?status=COMPLETED&completedSince=${encodeURIComponent(completedWeekStart)}`}
               />
               <KpiTile
                 label="Completion"

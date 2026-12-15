@@ -36,6 +36,9 @@ function validateTaskFields(input: unknown, creating: boolean): string | null {
   if (body.assigned_to !== undefined && body.assigned_to !== null && !isPositiveSafeInteger(body.assigned_to)) {
     return 'Choose a valid task assignee.';
   }
+  if (!creating && body.expected_version !== undefined && (typeof body.expected_version !== 'number' || !Number.isSafeInteger(body.expected_version) || body.expected_version < 0)) {
+    return 'expected_version must be a non-negative integer.';
+  }
   if (body.due_date !== undefined && body.due_date !== null && body.due_date !== '') {
     if (typeof body.due_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.due_date)) return 'Due date must use YYYY-MM-DD format.';
     const date = new Date(`${body.due_date}T00:00:00.000Z`);
@@ -45,6 +48,7 @@ function validateTaskFields(input: unknown, creating: boolean): string | null {
 }
 
 function taskErrorStatus(error: unknown): number {
+  if (error instanceof TaskService.TaskConflictError) return 409;
   if ((error as { code?: string })?.code) return 500;
   const message = error instanceof Error ? error.message : '';
   if (message === 'Task not found.' || message === 'Project not found.') return 404;
@@ -60,17 +64,21 @@ function publicTaskErrorMessage(error: unknown, fallback: string): string {
 // GET /api/tasks
 export async function getTasks(req: Request, res: Response): Promise<void> {
   try {
-    const rawFilters = ['status', 'priority', 'projectId', 'search'].map((key) => req.query[key]);
+    const rawFilters = ['status', 'priority', 'projectId', 'search', 'completedSince'].map((key) => req.query[key]);
     if (rawFilters.some((value) => value !== undefined && typeof value !== 'string')) {
       res.status(400).json({ success: false, message: 'Task filters must be single text values.' });
       return;
     }
-    const [status, priority, projectId, search] = rawFilters.map((value) => typeof value === 'string' ? value : undefined);
+    const [status, priority, projectId, search, completedSinceRaw] = rawFilters.map((value) => typeof value === 'string' ? value : undefined);
+    const completedSince = completedSinceRaw ? new Date(completedSinceRaw) : undefined;
+    if (completedSince && (Number.isNaN(completedSince.getTime()) || !/^\d{4}-\d{2}-\d{2}T/.test(completedSinceRaw!))) {
+      res.status(400).json({ success: false, message: 'completedSince must be an ISO date-time.' }); return;
+    }
     if (status && !TASK_STATUSES.includes(status)) { res.status(400).json({ success: false, message: 'Choose a valid task status.' }); return; }
     if (priority && !TASK_PRIORITIES.includes(priority)) { res.status(400).json({ success: false, message: 'Choose a valid task priority.' }); return; }
     if (projectId && !parsePositiveId(projectId)) { res.status(400).json({ success: false, message: 'A valid projectId is required.' }); return; }
     if (search && search.length > 100) { res.status(400).json({ success: false, message: 'Search must be 100 characters or fewer.' }); return; }
-    const tasks = await TaskService.getTasks(req.user!.id, { status, priority, projectId, search });
+    const tasks = await TaskService.getTasks(req.user!.id, { status, priority, projectId, search, completedSince });
     res.status(200).json({ success: true, data: tasks });
   } catch {
     res.status(500).json({ success: false, message: 'Failed to fetch tasks.' });

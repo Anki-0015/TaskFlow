@@ -51,7 +51,24 @@ function getAdminBootstrapConfig() {
   return config;
 }
 
+async function hasMigration(connection, name) {
+  const [rows] = await connection.query('SELECT 1 FROM schema_migrations WHERE name = ?', [name]);
+  return rows.length > 0;
+}
+
+async function recordMigration(connection, name) {
+  await connection.query('INSERT IGNORE INTO schema_migrations (name) VALUES (?)', [name]);
+}
+
+// Creates (or promotes) the configured administrator exactly once. Later role
+// changes made in the admin console are preserved across restarts.
 async function ensureAdminAccount(connection, config) {
+  const marker = `bootstrap-admin:${config.email}`;
+  if (await hasMigration(connection, marker)) {
+    console.log('Administrator bootstrap already applied; leaving the account unchanged.');
+    return;
+  }
+
   const [accounts] = await connection.query(
     'SELECT id, email, username, role FROM users WHERE email = ? OR username = ?',
     [config.email, config.username]
@@ -97,16 +114,43 @@ async function ensureAdminAccount(connection, config) {
   } else {
     console.log('Administrator account is ready.');
   }
+  await recordMigration(connection, marker);
+}
+
+// A fresh local MySQL has no TaskFlow database yet; create it when the
+// configured user is allowed to. Docker provisions it separately.
+async function ensureDatabaseExists(connectionOptions, databaseName) {
+  const server = await mysql.createConnection(connectionOptions);
+  try {
+    const [rows] = await server.query('SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?', [databaseName]);
+    if (rows.length === 0) {
+      await server.query(
+        `CREATE DATABASE ${mysql.escapeId(databaseName)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+      console.log(`Created database ${databaseName}.`);
+    }
+  } catch (error) {
+    if (error.code === 'ER_DBACCESS_DENIED_ERROR' || error.code === 'ER_SPECIFIC_ACCESS_DENIED_ERROR') {
+      throw new Error(`Database ${databaseName} does not exist and ${connectionOptions.user} may not create it. Create it first, then rerun setup.`);
+    }
+    throw error;
+  } finally {
+    await server.end();
+  }
 }
 
 async function setupDatabase() {
   const adminConfig = getAdminBootstrapConfig();
   const databaseName = process.env.DB_NAME || 'taskflow';
-  const connection = await mysql.createConnection({
+  const connectionOptions = {
     host: process.env.DB_HOST || 'localhost',
     port: Number.parseInt(process.env.DB_PORT || '3306', 10),
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
+  };
+  await ensureDatabaseExists(connectionOptions, databaseName);
+  const connection = await mysql.createConnection({
+    ...connectionOptions,
     database: databaseName,
     multipleStatements: true,
   });
@@ -155,11 +199,70 @@ async function setupDatabase() {
     if (projectUpdatedIndex.length === 0) {
       await connection.query('ALTER TABLE tasks ADD INDEX idx_tasks_project_updated (project_id, updated_at)');
     }
-    const [demotedSeedAdmins] = await connection.query(
-      "UPDATE users SET role = 'member', session_version = session_version + 1 WHERE email IN ('alice@taskflow.dev', 'bob@taskflow.dev') AND role = 'admin'"
+    const [taskVersionColumn] = await connection.query(
+      `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'tasks' AND COLUMN_NAME = 'version'`,
+      [databaseName]
     );
-    if (demotedSeedAdmins.affectedRows > 0) {
-      console.log('Demoted legacy demo accounts from administrator and revoked their existing sessions.');
+    if (taskVersionColumn.length === 0) {
+      await connection.query('ALTER TABLE tasks ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 0 AFTER completed_at');
+      console.log('Added task revision numbers for conflict detection.');
+    }
+    const [pendingInviteIndex] = await connection.query(
+      `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'project_invitations' AND INDEX_NAME = 'uq_project_invitations_pending'`,
+      [databaseName]
+    );
+    if (pendingInviteIndex.length === 0) {
+      // Keep the oldest open invitation of any duplicate pair; later copies become declined history.
+      await connection.query(`
+        UPDATE project_invitations dup
+        JOIN project_invitations keep
+          ON keep.project_id = dup.project_id
+         AND keep.invited_user_id = dup.invited_user_id
+         AND keep.status = 'PENDING'
+         AND keep.id < dup.id
+        SET dup.status = 'DECLINED', dup.responded_at = UTC_TIMESTAMP()
+        WHERE dup.status = 'PENDING'`);
+      const [pendingFlagColumn] = await connection.query(
+        `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'project_invitations' AND COLUMN_NAME = 'pending_flag'`,
+        [databaseName]
+      );
+      if (pendingFlagColumn.length === 0) {
+        await connection.query("ALTER TABLE project_invitations ADD COLUMN pending_flag TINYINT AS (IF(status = 'PENDING', 1, NULL)) STORED");
+      }
+      await connection.query('ALTER TABLE project_invitations ADD CONSTRAINT uq_project_invitations_pending UNIQUE (project_id, invited_user_id, pending_flag)');
+      console.log('Enforced one pending invitation per user and project.');
+    }
+    if (!(await hasMigration(connection, 'clear-orphaned-task-assignees'))) {
+      // Earlier versions kept assignments after a member was removed from a project.
+      const [cleared] = await connection.query(`
+        UPDATE tasks t
+        JOIN projects p ON p.id = t.project_id
+        SET t.assigned_to = NULL
+        WHERE t.assigned_to IS NOT NULL
+          AND t.assigned_to <> p.created_by
+          AND NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = t.assigned_to)`);
+      await recordMigration(connection, 'clear-orphaned-task-assignees');
+      if (cleared.affectedRows > 0) console.log(`Unassigned ${cleared.affectedRows} task(s) whose assignee had left the project.`);
+    }
+    if (!(await hasMigration(connection, 'unassign-viewer-tasks'))) {
+      // Viewers cannot change task status, so they can no longer be assignees.
+      const [cleared] = await connection.query(`
+        UPDATE tasks t
+        JOIN projects p ON p.id = t.project_id
+        JOIN project_members pm ON pm.project_id = t.project_id AND pm.user_id = t.assigned_to
+        SET t.assigned_to = NULL
+        WHERE pm.role = 'VIEWER' AND t.assigned_to <> p.created_by`);
+      await recordMigration(connection, 'unassign-viewer-tasks');
+      if (cleared.affectedRows > 0) console.log(`Unassigned ${cleared.affectedRows} task(s) assigned to viewers.`);
+    }
+    if (!(await hasMigration(connection, 'demote-legacy-demo-admins'))) {
+      const [demotedSeedAdmins] = await connection.query(
+        "UPDATE users SET role = 'member', session_version = session_version + 1 WHERE email IN ('alice@taskflow.dev', 'bob@taskflow.dev') AND role = 'admin'"
+      );
+      await recordMigration(connection, 'demote-legacy-demo-admins');
+      if (demotedSeedAdmins.affectedRows > 0) {
+        console.log('Demoted legacy demo accounts from administrator and revoked their existing sessions.');
+      }
     }
     if (adminConfig) {
       await ensureAdminAccount(connection, adminConfig);

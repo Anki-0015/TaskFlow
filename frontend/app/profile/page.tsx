@@ -9,6 +9,7 @@ import Card from '@/components/ui/Card';
 import Input from '@/components/ui/Input';
 import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
+import { passwordProblem } from '@/utils/passwordPolicy';
 
 export default function ProfilePage() {
   const { user, refreshUser, logout } = useAuth();
@@ -33,8 +34,9 @@ export default function ProfilePage() {
       setError('Passwords do not match.');
       return;
     }
-    if (password && password.length < 8) {
-      setError('Password must be at least 8 characters.');
+    const problem = password ? passwordProblem(password, { email: user?.email, username: user?.username }) : null;
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -57,7 +59,7 @@ export default function ProfilePage() {
         showToast('Profile updated.', 'success');
         if (password) {
           showToast('Password changed. Sign in again with your new password.', 'info');
-          logout();
+          await logout();
           return;
         }
         await refreshUser();
@@ -167,7 +169,7 @@ export default function ProfilePage() {
               </div>
 
               {error && (
-                <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2">
                   {error}
                 </p>
               )}

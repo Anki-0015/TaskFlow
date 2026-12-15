@@ -25,7 +25,7 @@
   --surface-hover: #f2f3fb;
   --separator: #e7e9f2;
   --text-primary: #1c2032;
-  --text-secondary: #737a91;
+  --text-secondary: #666d84; /* ≥4.5:1 on canvas, surface, hover and accent-soft backgrounds */
   --accent: #0b7888;
   --accent-deep: #0a6573;
   --accent-soft: #eaf5f6;

@@ -39,6 +39,7 @@ function httpStatusForProjectError(error: unknown): number {
   const message = error instanceof Error ? error.message : '';
   if (message === 'Project not found.') return 404;
   if (message.startsWith('Only a project manager') || message.startsWith('Only the project owner')) return 403;
+  if (message === 'An invitation is already waiting for that person.' || message === 'That person already has access to this project.') return 409;
   return 400;
 }
 

@@ -15,7 +15,7 @@ interface DashboardLayoutProps {
 }
 
 export default function DashboardLayout({ children, title }: DashboardLayoutProps) {
-  const { user, loading } = useAuth();
+  const { user, loading, signOutState, logout, cancelSignOut } = useAuth();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -34,6 +34,45 @@ export default function DashboardLayout({ children, title }: DashboardLayoutProp
   }
 
   if (!user) return null;
+
+  // Hide workspace data while sign-out is in flight or has failed.
+  if (signOutState !== 'idle') {
+    return (
+      <div className="app-canvas flex min-h-screen items-center justify-center px-4">
+        <title>Signing out · TaskFlow</title>
+        {signOutState === 'pending' ? (
+          <div role="status" className="flex flex-col items-center gap-3 text-sm text-gray-500">
+            <PageLoader />
+            Signing out…
+          </div>
+        ) : (
+          <div role="alert" className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-sm">
+            <h1 className="text-base font-bold text-gray-900">You are still signed in</h1>
+            <p className="mt-2 text-sm text-gray-600">
+              TaskFlow could not reach the server to end your session. Anyone using this browser can still
+              open your workspace. Check your connection and try again.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+              >
+                Retry sign out
+              </button>
+              <button
+                type="button"
+                onClick={cancelSignOut}
+                className="rounded-xl border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                Back to workspace
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="app-canvas fixed inset-0 flex overflow-hidden">

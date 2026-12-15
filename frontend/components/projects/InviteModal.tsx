@@ -9,9 +9,10 @@ import Modal from '@/components/ui/Modal';
 /* ─── types ──────────────────────────────────────────────────────────── */
 type Role = 'MANAGER' | 'MEMBER' | 'VIEWER';
 
+// The selected access level applies to the whole batch at send time, so the
+// order in which the user types addresses and picks a role does not matter.
 interface PendingInvite {
   email: string;
-  role: Role;
   id: string;
 }
 
@@ -142,7 +143,7 @@ export default function InviteModal({
     if (pendingInvites.some((p) => p.email === trimmed)) { showToast('Already in the invite list.', 'error'); return; }
     setPendingInvites((prev) => [
       ...prev,
-      { email: trimmed, role: selectedRole, id: `${Date.now()}-${Math.random()}` },
+      { email: trimmed, id: `${Date.now()}-${Math.random()}` },
     ]);
     setInputValue('');
     inputRef.current?.focus();
@@ -167,13 +168,14 @@ export default function InviteModal({
     }
     let queue = [...pendingInvites];
     if (trimmed && !queue.some((p) => p.email === trimmed)) {
-      queue = [...queue, { email: trimmed, role: selectedRole, id: 'final' }];
+      queue = [...queue, { email: trimmed, id: 'final' }];
     }
     if (queue.length === 0) { showToast('Add at least one email address.', 'error'); return; }
 
+    const role = selectedRole;
     setSending(true);
     const results = await Promise.allSettled(
-      queue.map((invite) => ProjectService.addMember(projectId, invite.email, invite.role))
+      queue.map((invite) => ProjectService.addMember(projectId, invite.email, role))
     );
     setSending(false);
 
@@ -263,7 +265,7 @@ export default function InviteModal({
                     {invite.email[0].toUpperCase()}
                   </span>
                   <span className="max-w-[160px] truncate">{invite.email}</span>
-                  <span className="text-blue-400 text-[10px]">· {invite.role.toLowerCase()}</span>
+                  <span className="text-blue-400 text-[10px]">· {selectedRole.toLowerCase()}</span>
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); removePending(invite.id); }}
@@ -286,7 +288,7 @@ export default function InviteModal({
               />
             </div>
             <p className="mt-1.5 text-xs text-gray-400">
-              Press{' '}
+              The access level below applies to everyone in this list. Press{' '}
               <kbd className="px-1 py-0.5 rounded bg-gray-100 text-gray-500 font-mono text-[10px]">Enter</kbd>
               {' '}or{' '}
               <kbd className="px-1 py-0.5 rounded bg-gray-100 text-gray-500 font-mono text-[10px]">,</kbd>
@@ -307,7 +309,9 @@ export default function InviteModal({
                   <button
                     key={role}
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setSelectedRole(role)}
+                    aria-pressed={isActive}
                     className={`rounded-xl border-2 p-3 text-left transition-all ${
                       isActive ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white hover:border-gray-300'
                     }`}

@@ -6,6 +6,8 @@ export interface TaskFilters {
   priority?: string;
   projectId?: string;
   search?: string;
+  /** ISO date-time; only tasks completed at or after it. */
+  completedSince?: string;
 }
 
 export const TaskService = {
@@ -24,7 +26,8 @@ export const TaskService = {
     return data;
   },
 
-  async update(id: number, task: Partial<Task>): Promise<ApiResponse<Task>> {
+  /** Pass `expected_version` (the task's `version` when the edit began) to reject stale saves with HTTP 409. */
+  async update(id: number, task: Partial<Task> & { expected_version?: number }): Promise<ApiResponse<Task>> {
     const { data } = await api.put<ApiResponse<Task>>(`/tasks/${id}`, task);
     return data;
   },

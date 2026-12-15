@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import nodemailer from 'nodemailer';
 import { User, JwtPayload } from '../models/types';
 import { RowDataPacket, ResultSetHeader } from 'mysql2';
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 
 interface UserRow extends User, RowDataPacket {}
 interface PasswordResetUserRow extends RowDataPacket {
@@ -139,10 +139,29 @@ export async function loginUser(
     session_version: Number(user.session_version || 0),
   };
   const expiresIn = (process.env.JWT_EXPIRES_IN || '7d') as jwt.SignOptions['expiresIn'];
-  const token = jwt.sign(payload, process.env.JWT_SECRET as string, { expiresIn });
+  const token = jwt.sign(payload, process.env.JWT_SECRET as string, { expiresIn, jwtid: randomUUID() });
 
   const { password: _pw, session_version: _sessionVersion, ...safeUser } = user;
   return { user: safeUser as Omit<User, 'password'>, token };
+}
+
+/** Ends one session: its token stops working even though it has not expired. */
+export async function revokeSession(token: string): Promise<void> {
+  let decoded: jwt.JwtPayload;
+  try {
+    const verified = jwt.verify(token, process.env.JWT_SECRET as string);
+    if (typeof verified === 'string') return;
+    decoded = verified;
+  } catch {
+    return; // Invalid or expired tokens need no revocation.
+  }
+  if (typeof decoded.jti !== 'string' || typeof decoded.exp !== 'number') return;
+  await pool.query(
+    'INSERT IGNORE INTO revoked_sessions (jti, expires_at) VALUES (?, FROM_UNIXTIME(?))',
+    [decoded.jti, decoded.exp],
+  );
+  // Housekeeping: revoked entries are only needed until the token would have expired anyway.
+  await pool.query('DELETE FROM revoked_sessions WHERE expires_at < UTC_TIMESTAMP() LIMIT 500');
 }
 
 export function getSessionExpiry(token: string): number {

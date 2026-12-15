@@ -6,7 +6,7 @@ import { JwtPayload } from '../models/types';
 
 export const AUTH_COOKIE_NAME = 'taskflow_session';
 
-function getCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
+export function getCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
   if (!cookieHeader) return undefined;
   for (const part of cookieHeader.split(';')) {
     const separator = part.indexOf('=');
@@ -41,17 +41,20 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     res.status(401).json({ success: false, message: 'Invalid or expired token.' });
     return;
   }
-  if (!Number.isSafeInteger(decoded.id) || decoded.id <= 0 || !Number.isSafeInteger(decoded.session_version)) {
+  // Sessions issued before logout revocation existed have no jti; they must sign in again.
+  if (!Number.isSafeInteger(decoded.id) || decoded.id <= 0 || !Number.isSafeInteger(decoded.session_version) ||
+      typeof decoded.jti !== 'string') {
     res.status(401).json({ success: false, message: 'Invalid or expired token.' });
     return;
   }
 
   try {
-    const [users] = await pool.query<(RowDataPacket & { session_version: number; role: string })[]>(
-      'SELECT session_version, role FROM users WHERE id = ?',
-      [decoded.id],
+    const [users] = await pool.query<(RowDataPacket & { session_version: number; role: string; revoked: number })[]>(
+      'SELECT session_version, role, EXISTS (SELECT 1 FROM revoked_sessions WHERE jti = ?) AS revoked FROM users WHERE id = ?',
+      [decoded.jti, decoded.id],
     );
-    if (!users.length || Number(users[0].session_version) !== decoded.session_version || users[0].role !== decoded.role) {
+    if (!users.length || Number(users[0].session_version) !== decoded.session_version || users[0].role !== decoded.role ||
+        Number(users[0].revoked) === 1) {
       res.status(401).json({ success: false, message: 'Invalid or expired token.' });
       return;
     }

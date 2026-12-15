@@ -21,7 +21,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/useAuth';
 import { formatDate } from '@/utils/date';
-import { getNextTaskStatus, getTaskStatusActionLabel } from '@/utils/taskPermissions';
+import { canDeleteTask, canEditTask, getNextTaskStatus, getTaskStatusActionLabel } from '@/utils/taskPermissions';
 
 interface Params { id: string }
 
@@ -52,6 +52,7 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
   const [taskViewMode, setTaskViewMode] = useState<TaskViewMode>(readStoredView);
   const [editTask, setEditTask] = useState<Task | null>(null);
   const [delProject, setDelProject] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [delTask,     setDelTask]    = useState<Task | null>(null);
   const [actionLoad,  setActionLoad] = useState(false);
 
@@ -75,6 +76,24 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
   // eslint-disable-next-line react-hooks/set-state-in-effect -- This starts an async data fetch; its results update the page after the requests resolve.
   useEffect(() => { loadData(); }, [loadData]);
 
+  // Membership changes elsewhere (an invitee accepting, a removal); refresh the team
+  // when the user returns to this tab and before showing the invite dialog.
+  const refreshMembers = useCallback(() => {
+    ProjectService.getMembers(Number(id))
+      .then((res) => { if (res.success) setMembers(res.data || []); })
+      .catch(() => { /* keep the current list; the next refresh will retry */ });
+  }, [id]);
+
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') refreshMembers(); };
+    window.addEventListener('focus', refreshMembers);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', refreshMembers);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refreshMembers]);
+
   async function handleDeleteProject() {
     if (!project) return;
     setActionLoad(true);
@@ -87,6 +106,21 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
       setActionLoad(false);
     }
     setDelProject(false);
+  }
+
+  async function handleLeaveProject() {
+    if (!project || !user) return;
+    setActionLoad(true);
+    try {
+      await ProjectService.removeMember(project.id, user.id);
+      showToast(`You left ${project.name}.`, 'success');
+      router.push('/projects');
+    } catch (err) {
+      const message = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      showToast(message || 'Could not leave the project.', 'error');
+      setActionLoad(false);
+      setLeaving(false);
+    }
   }
 
   async function handleDeleteTask() {
@@ -191,10 +225,11 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
                   <span>Tasks: {tasks.length} · Done: {tasks.filter(t => t.status === 'COMPLETED').length}</span>
                 </div>
               </div>
-              {canManageProject && <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" size="sm" onClick={() => setShowEdit(true)}>Edit</Button>
+              <div className="flex flex-wrap gap-2">
+                {canManageProject && <Button variant="secondary" size="sm" onClick={() => setShowEdit(true)}>Edit</Button>}
                 {canDeleteProject && <Button variant="danger" size="sm" onClick={() => setDelProject(true)}>Delete</Button>}
-              </div>}
+                {!canDeleteProject && user && <Button variant="secondary" size="sm" onClick={() => setLeaving(true)}>Leave project</Button>}
+              </div>
             </div>
             <div className="border-t border-gray-100 bg-gray-50/70 px-5 py-4 sm:px-7">
               <div className="mb-2 flex justify-between text-[11px]"><span className="font-semibold uppercase tracking-[.1em] text-gray-500">Project progress</span><span className="font-bold text-gray-800">{progress}%</span></div>
@@ -212,7 +247,7 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge label={`${members.length} member${members.length !== 1 ? 's' : ''}`} />
                   {canManageProject && (
-                    <Button size="sm" onClick={() => setShowInvite(true)} id="invite-people-btn">
+                    <Button size="sm" onClick={() => { refreshMembers(); setShowInvite(true); }} id="invite-people-btn">
                       <svg viewBox="0 0 16 16" fill="currentColor" className="w-3.5 h-3.5">
                         <path d="M1 14s-1 0-1-1 1-4 6-4 6 3 6 4-1 1-1 1H1zm5-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/>
                         <path fillRule="evenodd" d="M13.5 5a.5.5 0 0 1 .5.5V7h1.5a.5.5 0 0 1 0 1H14v1.5a.5.5 0 0 1-1 0V8h-1.5a.5.5 0 0 1 0-1H13V5.5a.5.5 0 0 1 .5-.5z"/>
@@ -334,9 +369,9 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
                           </div>
                         </div>
 
-                        {canEditTasks && <div className="flex-shrink-0 flex gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
-                          <Button variant="ghost" size="sm" onClick={() => { setEditTask(task); setShowTask(true); }}>Edit</Button>
-                          <Button variant="ghost" size="sm" className="text-red-500 hover:bg-red-50" onClick={() => setDelTask(task)}>✕</Button>
+                        {(canEditTask(task, user?.id) || canDeleteTask(task, user?.id)) && <div className="flex-shrink-0 flex gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
+                          {canEditTask(task, user?.id) && <Button variant="ghost" size="sm" onClick={() => { setEditTask(task); setShowTask(true); }}>Edit</Button>}
+                          {canDeleteTask(task, user?.id) && <Button variant="ghost" size="sm" className="text-red-500 hover:bg-red-50" aria-label={`Delete ${task.title}`} onClick={() => setDelTask(task)}>✕</Button>}
                         </div>}
                       </div>
                     </Card>
@@ -404,6 +439,16 @@ export default function ProjectDetailPage({ params }: { params: Promise<Params> 
       />
 
       {/* Confirm delete task */}
+      <ConfirmDialog
+        isOpen={leaving}
+        onClose={() => setLeaving(false)}
+        onConfirm={handleLeaveProject}
+        title="Leave project"
+        message={`Leave "${project?.name}"? You will lose access, and tasks assigned to you here will become unassigned.`}
+        confirmLabel="Leave"
+        loading={actionLoad}
+      />
+
       <ConfirmDialog
         isOpen={Boolean(delTask)}
         onClose={() => setDelTask(null)}

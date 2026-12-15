@@ -19,8 +19,22 @@ const messageSelect = `
   JOIN users u ON u.id = m.user_id
 `;
 
-export async function getProjectMessages(projectId: number, userId: number, afterId?: number) {
+export const MESSAGE_PAGE_SIZE = 100;
+
+/** Newest page by default; afterId for newer messages (polling), beforeId for older history. */
+export async function getProjectMessages(projectId: number, userId: number, afterId?: number, beforeId?: number) {
   await getProjectById(projectId, userId);
+
+  if (beforeId && beforeId > 0) {
+    const [rows] = await pool.query<ProjectMessageRow[]>(
+      `${messageSelect}
+       WHERE m.project_id = ? AND m.id < ?
+       ORDER BY m.id DESC
+       LIMIT ${MESSAGE_PAGE_SIZE}`,
+      [projectId, beforeId]
+    );
+    return rows.reverse();
+  }
 
   if (afterId && afterId > 0) {
     const [rows] = await pool.query<ProjectMessageRow[]>(

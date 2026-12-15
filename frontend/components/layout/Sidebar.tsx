@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { ProjectService } from '@/services/project.service';
 
@@ -33,9 +33,35 @@ interface SidebarProps {
   onClose: () => void;
 }
 
+const DESKTOP_QUERY = '(min-width: 1024px)';
+function subscribeToDesktop(callback: () => void) {
+  const query = window.matchMedia(DESKTOP_QUERY);
+  query.addEventListener('change', callback);
+  return () => query.removeEventListener('change', callback);
+}
+
 export default function Sidebar({ open, onClose }: SidebarProps) {
   const pathname = usePathname();
   const { user, logout } = useAuth();
+  // Below the lg breakpoint the sidebar is an off-canvas drawer.
+  const isDesktop = useSyncExternalStore(subscribeToDesktop, () => window.matchMedia(DESKTOP_QUERY).matches, () => true);
+  const drawerOpen = open && !isDesktop;
+  const asideRef = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+
+  // As a drawer: move focus in when it opens, close on Escape, and return focus to the menu button.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    asideRef.current?.querySelector<HTMLElement>('a[href], button')?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      onCloseRef.current();
+      document.querySelector<HTMLElement>('[aria-controls="workspace-sidebar"]')?.focus();
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
   const [pendingInvites, setPendingInvites] = useState(0);
 
   useEffect(() => {
@@ -62,6 +88,9 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
       )}
 
       <aside
+        ref={asideRef}
+        // A closed drawer is off screen; keep keyboard focus and screen readers out of it.
+        inert={!open && !isDesktop}
         id="workspace-sidebar"
         aria-label="Workspace navigation"
         className={`
@@ -120,7 +149,7 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
             </div>
           )}
           <button
-            onClick={logout}
+            onClick={() => void logout()}
             className="workspace-logout flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

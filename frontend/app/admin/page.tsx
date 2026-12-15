@@ -23,6 +23,23 @@ function responseMessage(error: unknown): string | undefined {
   return (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
 }
 
+type AdminData = { overview: AdminOverview; userPage: AdminUsersPage } | { error: string };
+
+async function fetchAdminData(search: string, page: number): Promise<AdminData> {
+  try {
+    const [overviewResponse, usersResponse] = await Promise.all([
+      AdminService.getOverview(),
+      AdminService.getUsers(search, page, PAGE_SIZE),
+    ]);
+    if (!overviewResponse.success || !overviewResponse.data || !usersResponse.success || !usersResponse.data) {
+      return { error: 'Could not load administrator data.' };
+    }
+    return { overview: overviewResponse.data, userPage: usersResponse.data };
+  } catch (error) {
+    return { error: responseMessage(error) || 'Could not load administrator data. Please try again.' };
+  }
+}
+
 export default function AdminPage() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
@@ -31,7 +48,7 @@ export default function AdminPage() {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [pendingChange, setPendingChange] = useState<RoleChange | null>(null);
   const [savingRole, setSavingRole] = useState(false);
@@ -40,31 +57,36 @@ export default function AdminPage() {
     if (!authLoading && user && user.role !== 'admin') router.replace('/dashboard');
   }, [authLoading, user, router]);
 
-  const load = useCallback(async () => {
+  const applyResult = useCallback((result: AdminData) => {
+    if ('error' in result) {
+      setLoadError(result.error);
+    } else {
+      setOverview(result.overview);
+      setUserPage(result.userPage);
+      setLoadError('');
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
     if (user?.role !== 'admin') return;
+    let cancelled = false;
+    // State is only updated in the callback, after the request settles; responses
+    // for an outdated search or page are ignored.
+    void fetchAdminData(search, page).then((result) => { if (!cancelled) applyResult(result); });
+    return () => { cancelled = true; };
+  }, [user?.role, search, page, applyResult]);
+
+  // For user actions (Retry, after a role change): show the loading state, then fetch.
+  const load = useCallback(async () => {
     setLoading(true);
     setLoadError('');
-    try {
-      const [overviewResponse, usersResponse] = await Promise.all([
-        AdminService.getOverview(),
-        AdminService.getUsers(search, page, PAGE_SIZE),
-      ]);
-      if (!overviewResponse.success || !overviewResponse.data || !usersResponse.success || !usersResponse.data) {
-        throw new Error('Could not load administrator data.');
-      }
-      setOverview(overviewResponse.data);
-      setUserPage(usersResponse.data);
-    } catch (error) {
-      setLoadError(responseMessage(error) || 'Could not load administrator data. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.role, search, page]);
-
-  useEffect(() => { void load(); }, [load]);
+    applyResult(await fetchAdminData(search, page));
+  }, [search, page, applyResult]);
 
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setLoading(true);
     setPage(1);
     setSearch(searchInput.trim());
   }
@@ -206,8 +228,8 @@ export default function AdminPage() {
                 {loading && userPage ? ' · Refreshing' : ''}
               </p>
               <div className="flex gap-2">
-                <Button type="button" variant="secondary" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((current) => current - 1)}>Previous</Button>
-                <Button type="button" variant="secondary" size="sm" disabled={page >= pages || loading} onClick={() => setPage((current) => current + 1)}>Next</Button>
+                <Button type="button" variant="secondary" size="sm" disabled={page <= 1 || loading} onClick={() => { setLoading(true); setPage((current) => current - 1); }}>Previous</Button>
+                <Button type="button" variant="secondary" size="sm" disabled={page >= pages || loading} onClick={() => { setLoading(true); setPage((current) => current + 1); }}>Next</Button>
               </div>
             </div>
           </Card>

@@ -180,7 +180,9 @@ export async function getDashboardStats(userId: number) {
     [userId, userId]
   );
 
-  return { projects: projectStats, tasks: taskStats };
+  // SUM() over no rows is NULL; report zero counts as numbers.
+  const toCounts = (row: RowDataPacket) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Number(value ?? 0)]));
+  return { projects: toCounts(projectStats), tasks: toCounts(taskStats) };
 }
 
 export async function getProjectMembers(projectId: number, userId: number) {
@@ -212,17 +214,30 @@ export async function addProjectMember(projectId: number, userId: number, email:
   if (members.length) throw new Error('That person already has access to this project.');
   const [pending] = await pool.query<RowDataPacket[]>('SELECT id FROM project_invitations WHERE project_id = ? AND invited_user_id = ? AND status = \'PENDING\'', [projectId, rows[0].id]);
   if (pending.length) throw new Error('An invitation is already waiting for that person.');
-  const [result] = await pool.query<ResultSetHeader>(
-    'INSERT INTO project_invitations (project_id, invited_user_id, invited_by, role) VALUES (?, ?, ?, ?)',
-    [projectId, rows[0].id, userId, role]
-  );
+  let result: ResultSetHeader;
+  try {
+    // uq_project_invitations_pending guarantees a single open invitation even
+    // when two managers invite the same person at the same moment.
+    [result] = await pool.query<ResultSetHeader>(
+      'INSERT INTO project_invitations (project_id, invited_user_id, invited_by, role) VALUES (?, ?, ?, ?)',
+      [projectId, rows[0].id, userId, role]
+    );
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'ER_DUP_ENTRY') {
+      throw new Error('An invitation is already waiting for that person.');
+    }
+    throw error;
+  }
   return { id: result.insertId, project_id: projectId, project_name: project.name, invited_user_id: rows[0].id, invited_by_name: (await pool.query<RowDataPacket[]>('SELECT name FROM users WHERE id = ?', [userId]))[0][0].name, role, status: 'PENDING' };
 }
 
 export async function getProjectInvitations(userId: number) {
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT i.id, i.project_id, p.name AS project_name, i.role, i.status, i.created_at,
-            inviter.name AS invited_by_name, inviter.username AS invited_by_username
+            inviter.name AS invited_by_name, inviter.username AS invited_by_username,
+            (p.created_by = i.invited_user_id OR EXISTS (
+              SELECT 1 FROM project_members pm WHERE pm.project_id = i.project_id AND pm.user_id = i.invited_user_id
+            )) AS has_access
      FROM project_invitations i
      JOIN projects p ON p.id = i.project_id
      JOIN users inviter ON inviter.id = i.invited_by
@@ -259,7 +274,26 @@ export async function respondToProjectInvitation(invitationId: number, userId: n
 
 export async function removeProjectMember(projectId: number, requesterId: number, targetUserId: number) {
   const project = await getProjectById(projectId, requesterId);
-  if (project.current_user_project_role !== 'MANAGER') throw new Error('Only a project manager can remove members.');
-  if (project.created_by === targetUserId) throw new Error('Cannot remove the project owner.');
-  await pool.query('DELETE FROM project_members WHERE project_id = ? AND user_id = ?', [projectId, targetUserId]);
+  const leaving = requesterId === targetUserId;
+  // Anyone except the owner may leave; only managers may remove other people.
+  if (!leaving && project.current_user_project_role !== 'MANAGER') throw new Error('Only a project manager can remove members.');
+  if (project.created_by === targetUserId) {
+    throw new Error(leaving ? 'The project owner cannot leave the project.' : 'Cannot remove the project owner.');
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.query('DELETE FROM project_members WHERE project_id = ? AND user_id = ?', [projectId, targetUserId]);
+    // A removed person can no longer be an assignee in this project.
+    await connection.query(
+      'UPDATE tasks SET assigned_to = NULL, version = version + 1 WHERE project_id = ? AND assigned_to = ?',
+      [projectId, targetUserId]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }

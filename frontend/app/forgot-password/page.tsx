@@ -5,6 +5,7 @@ import Link from 'next/link';
 import AuthShell from '@/components/layout/AuthShell';
 import Button from '@/components/ui/Button';
 import Input from '@/components/ui/Input';
+import { passwordProblem } from '@/utils/passwordPolicy';
 import { AuthService } from '@/services/auth.service';
 
 type Step = 'email' | 'reset' | 'done';
@@ -61,8 +62,9 @@ export default function ForgotPasswordPage() {
       setError('The passwords do not match.');
       return;
     }
-    if (password.length < 8) {
-      setError('Your password must be at least 8 characters.');
+    const problem = passwordProblem(password, { email: email.trim() });
+    if (problem) {
+      setError(problem);
       return;
     }
 

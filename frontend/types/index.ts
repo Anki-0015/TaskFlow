@@ -45,6 +45,8 @@ export interface ProjectInvitation {
   created_at: string;
   invited_by_name: string;
   invited_by_username: string;
+  /** Whether the invited user can open the project now (false after removal). */
+  has_access?: boolean | number;
 }
 
 export interface ProjectMessage {
@@ -66,6 +68,8 @@ export interface Task {
   status: 'TODO' | 'IN_PROGRESS' | 'COMPLETED';
   due_date?: string | null;
   completed_at?: string | null;
+  /** Incremented on every write; used to detect concurrent edits. */
+  version?: number;
   created_by: number;
   assigned_to?: number | null;
   project_name?: string;

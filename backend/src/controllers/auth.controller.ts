@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import * as AuthService from '../services/auth.service';
-import { AUTH_COOKIE_NAME } from '../middleware/auth';
+import { AUTH_COOKIE_NAME, getCookieValue } from '../middleware/auth';
+import { passwordProblem } from '../utils/passwordPolicy';
 
 function sessionCookieOptions(maxAge: number) {
   return {
@@ -31,8 +32,9 @@ export async function register(req: Request, res: Response): Promise<void> {
     res.status(400).json({ success: false, message: 'Username must be 3–40 characters using letters, numbers or underscores.' });
     return;
   }
-  if (password.length < 8) {
-    res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
+  const registerPasswordProblem = passwordProblem(password, { email, username });
+  if (registerPasswordProblem) {
+    res.status(400).json({ success: false, message: registerPasswordProblem });
     return;
   }
 
@@ -77,7 +79,17 @@ export async function login(req: Request, res: Response): Promise<void> {
 }
 
 // POST /api/auth/logout
-export async function logout(_req: Request, res: Response): Promise<void> {
+export async function logout(req: Request, res: Response): Promise<void> {
+  const token = getCookieValue(req.headers.cookie, AUTH_COOKIE_NAME);
+  try {
+    if (token) await AuthService.revokeSession(token);
+  } catch (err: unknown) {
+    const error = err as { code?: string; message?: string };
+    console.error('Logout failed:', error.code || error.message || 'Unknown error');
+    // Keep the cookie so the browser does not believe it is signed out when the server still accepts the session.
+    res.status(500).json({ success: false, message: 'Could not sign out. Please try again.' });
+    return;
+  }
   res.clearCookie(AUTH_COOKIE_NAME, sessionCookieOptions(0));
   res.status(200).json({ success: true, message: 'Signed out.' });
 }
@@ -95,8 +107,8 @@ export async function forgotPassword(req: Request, res: Response): Promise<void>
     res.status(200).json({
       success: true,
       message: delivery === 'console'
-        ? 'If an account matches, its reset code is available in the backend terminal (development mode).'
-        : 'If an account matches, a reset code will be sent to its email address.',
+        ? 'If an account matches, its reset code is in the backend terminal (development mode). A new code can be requested once a minute; always use the most recent one.'
+        : 'If an account matches, a reset code has been sent to its email address. A new code can be requested once a minute, so if you asked very recently, use the code you already received.',
       data: { delivery },
     });
   } catch (err: unknown) {
@@ -123,8 +135,9 @@ export async function resetPassword(req: Request, res: Response): Promise<void> 
     res.status(400).json({ success: false, message: 'Enter the six-digit verification code.' });
     return;
   }
-  if (password.length < 8) {
-    res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
+  const resetPasswordProblem = passwordProblem(password, { email });
+  if (resetPasswordProblem) {
+    res.status(400).json({ success: false, message: resetPasswordProblem });
     return;
   }
 
@@ -167,9 +180,16 @@ export async function updateProfile(req: Request, res: Response): Promise<void> 
       res.status(400).json({ success: false, message: 'Name must be between 1 and 100 characters.' });
       return;
     }
-    if (password !== undefined && (typeof password !== 'string' || password.length < 8)) {
-      res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
+    if (password !== undefined && typeof password !== 'string') {
+      res.status(400).json({ success: false, message: 'Password must be text.' });
       return;
+    }
+    if (typeof password === 'string') {
+      const profilePasswordProblem = passwordProblem(password, { email: req.user!.email });
+      if (profilePasswordProblem) {
+        res.status(400).json({ success: false, message: profilePasswordProblem });
+        return;
+      }
     }
     if (password && (typeof currentPassword !== 'string' || !currentPassword)) {
       res.status(400).json({ success: false, message: 'Enter your current password to set a new one.' });

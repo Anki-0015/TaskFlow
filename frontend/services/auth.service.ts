@@ -12,8 +12,15 @@ export const AuthService = {
     return data;
   },
 
+  /** Resolves once the server has cleared the session cookie; rejects if it could not be reached. */
   async logout(): Promise<void> {
-    await api.post('/auth/logout').then(() => undefined).catch(() => undefined);
+    try {
+      await api.post('/auth/logout');
+    } catch (err) {
+      // A 401 means the session is already gone, which is the outcome we want.
+      if ((err as { response?: { status?: number } })?.response?.status === 401) return;
+      throw err;
+    }
   },
 
   async requestPasswordReset(email: string): Promise<ApiResponse<{ delivery: 'gmail' | 'console' }>> {

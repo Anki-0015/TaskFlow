@@ -28,6 +28,8 @@ interface RateLimitOptions {
   message: string;
   /** Bucket name so separate limiters do not share counters. */
   name: string;
+  /** Defaults to the client IP; authenticated limits can key by user instead. */
+  key?: (req: Request) => string;
 }
 
 interface Bucket {
@@ -39,7 +41,7 @@ interface Bucket {
  * Fixed-window, in-memory rate limiter keyed by client IP.
  * Suitable for a single API instance; use a shared store (e.g. Redis) when scaling horizontally.
  */
-export function rateLimit({ windowMs, max, message, name }: RateLimitOptions): RequestHandler {
+export function rateLimit({ windowMs, max, message, name, key: keyFor }: RateLimitOptions): RequestHandler {
   const buckets = new Map<string, Bucket>();
 
   const sweep = setInterval(() => {
@@ -55,7 +57,7 @@ export function rateLimit({ windowMs, max, message, name }: RateLimitOptions): R
       next();
       return;
     }
-    const key = `${name}:${req.ip || req.socket.remoteAddress || 'unknown'}`;
+    const key = `${name}:${keyFor ? keyFor(req) : req.ip || req.socket.remoteAddress || 'unknown'}`;
     const now = Date.now();
     let bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
@@ -83,6 +85,18 @@ export const authRateLimit = rateLimit({
   windowMs: 15 * 60_000,
   max: 20,
   message: 'Too many attempts. Please wait a few minutes and try again.',
+});
+
+/**
+ * Inviting reports whether an email has an account, so limit how many
+ * addresses one user can try (per user, not per IP).
+ */
+export const inviteRateLimit = rateLimit({
+  name: 'invite',
+  windowMs: 15 * 60_000,
+  max: 30,
+  message: 'Too many invitations in a short time. Please wait a few minutes and try again.',
+  key: (req) => `user:${req.user?.id ?? req.ip}`,
 });
 
 export const apiRateLimit = rateLimit({

@@ -5,11 +5,16 @@ import { User } from '@/types';
 import { AuthService } from '@/services/auth.service';
 import { useRouter } from 'next/navigation';
 
+export type SignOutState = 'idle' | 'pending' | 'failed';
+
 interface AuthContextType {
   user: User | null;
   loading: boolean;
+  /** While not 'idle', workspace content must stay hidden. */
+  signOutState: SignOutState;
   login: (email: string, password: string) => Promise<{ success: boolean; message?: string }>;
-  logout: () => void;
+  logout: () => Promise<void>;
+  cancelSignOut: () => void;
   refreshUser: () => Promise<void>;
 }
 
@@ -19,6 +24,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [signOutState, setSignOutState] = useState<SignOutState>('idle');
 
   const refreshUser = useCallback(async () => {
     try {
@@ -36,13 +42,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshUser]);
 
   useEffect(() => {
-    const handleUnauthorized = () => {
-      setUser(null);
-      router.replace('/login');
-    };
+    // Only clear the user here. Protected pages redirect to Login themselves
+    // (see DashboardLayout); public pages such as /register must stay reachable.
+    const handleUnauthorized = () => setUser(null);
     window.addEventListener('taskflow:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('taskflow:unauthorized', handleUnauthorized);
-  }, [router]);
+  }, []);
 
   const login = async (email: string, password: string) => {
     try {
@@ -60,14 +65,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const logout = () => {
-    setUser(null);
-    void AuthService.logout();
-    router.replace('/login');
-  };
+  // Wait for the server to clear the session before leaving the workspace. The
+  // session cookie is HTTP-only, so only the server can end it; if that fails
+  // the session is still active and the user must be told so.
+  const logout = useCallback(async () => {
+    setSignOutState('pending');
+    try {
+      await AuthService.logout();
+      setUser(null);
+      setSignOutState('idle');
+      router.replace('/login');
+    } catch {
+      setSignOutState('failed');
+    }
+  }, [router]);
+
+  const cancelSignOut = useCallback(() => setSignOutState('idle'), []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, signOutState, login, logout, cancelSignOut, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

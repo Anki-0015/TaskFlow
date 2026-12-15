@@ -13,21 +13,29 @@ export async function getProjectMessages(req: Request, res: Response): Promise<v
     return;
   }
 
-  const rawAfterId = req.query.afterId;
-  let afterId: number | undefined;
-  if (rawAfterId !== undefined) {
-    if (typeof rawAfterId !== 'string' || !/^\d+$/.test(rawAfterId)) {
-      res.status(400).json({ success: false, message: 'afterId must be a non-negative integer.' });
+  const cursors: { afterId?: number; beforeId?: number } = {};
+  for (const key of ['afterId', 'beforeId'] as const) {
+    const raw = req.query[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+      res.status(400).json({ success: false, message: `${key} must be a non-negative integer.` });
       return;
     }
-    afterId = Number(rawAfterId);
+    cursors[key] = Number(raw);
+  }
+  if (cursors.afterId !== undefined && cursors.beforeId !== undefined) {
+    res.status(400).json({ success: false, message: 'Use either afterId or beforeId, not both.' });
+    return;
   }
 
   try {
-    const messages = await ChatService.getProjectMessages(projectId, req.user!.id, afterId);
+    const messages = await ChatService.getProjectMessages(projectId, req.user!.id, cursors.afterId, cursors.beforeId);
     res.status(200).json({ success: true, data: messages });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Could not load project messages.';
+    // Only the not-found message is safe to show; database errors stay in the server log.
+    const notFound = err instanceof Error && err.message === 'Project not found.';
+    if (!notFound) console.error('Loading project messages failed:', (err as { code?: string })?.code || err);
+    const message = notFound ? 'Project not found.' : 'Could not load project messages.';
     if ((err as { code?: string })?.code === 'ER_NO_SUCH_TABLE') {
       res.status(503).json({
         success: false,

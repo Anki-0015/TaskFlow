@@ -1,7 +1,17 @@
 import { Project, Task } from '@/types';
 
-export function canManageTask(task: Task): boolean {
-  return task.current_user_project_role === 'MANAGER' || task.current_user_project_role === 'MEMBER';
+// Mirrors backend/src/services/taskPermissions.ts.
+/** Managers edit any task; members edit open tasks they created or are assigned to. */
+export function canEditTask(task: Task, userId?: number): boolean {
+  if (task.current_user_project_role === 'MANAGER') return true;
+  if (task.current_user_project_role !== 'MEMBER' || task.status === 'COMPLETED' || !userId) return false;
+  return task.created_by === userId || task.assigned_to === userId;
+}
+
+/** Managers delete any task; members delete open tasks they created. */
+export function canDeleteTask(task: Task, userId?: number): boolean {
+  if (task.current_user_project_role === 'MANAGER') return true;
+  return task.current_user_project_role === 'MEMBER' && task.status !== 'COMPLETED' && Boolean(userId) && task.created_by === userId;
 }
 
 export function canCreateProjectTasks(project: Project): boolean {

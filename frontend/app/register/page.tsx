@@ -7,9 +7,12 @@ import { AuthService } from '@/services/auth.service';
 import Input from '@/components/ui/Input';
 import Button from '@/components/ui/Button';
 import AuthShell from '@/components/layout/AuthShell';
+import { useAuth } from '@/hooks/useAuth';
+import { passwordProblem } from '@/utils/passwordPolicy';
 
 export default function RegisterPage() {
   const router = useRouter();
+  const { login } = useAuth();
 
   const [form,    setForm]    = useState({ name: '', username: '', email: '', password: '', confirm: '' });
   const [error,   setError]   = useState('');
@@ -29,8 +32,9 @@ export default function RegisterPage() {
       setError('Passwords do not match.');
       return;
     }
-    if (form.password.length < 8) {
-      setError('Password must be at least 8 characters.');
+    const problem = passwordProblem(form.password, { email: form.email.trim(), username: form.username.trim() });
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -38,8 +42,15 @@ export default function RegisterPage() {
     try {
       const res = await AuthService.register(form.name, form.username, form.email, form.password);
       if (res.success) {
-        setSuccess('Account created! Redirecting to login...');
-        setTimeout(() => router.push('/login'), 1500);
+        // Sign straight in with the details just entered.
+        setSuccess('Account created. Signing you in…');
+        const signedIn = await login(form.email.trim(), form.password);
+        if (signedIn.success) {
+          router.replace('/dashboard');
+        } else {
+          setSuccess('Account created. Sign in to continue.');
+          setTimeout(() => router.push('/login'), 1500);
+        }
       } else {
         setError(res.message || 'Registration failed.');
       }
@@ -110,8 +121,8 @@ export default function RegisterPage() {
           required
         />
 
-        {error && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-        {success && <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">{success}</div>}
+        {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+        {success && <div role="status" className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">{success}</div>}
 
         <Button type="submit" className="w-full" size="lg" loading={loading}>
           Create account

@@ -81,8 +81,10 @@ export default function NotificationsPage() {
                       <Button variant="secondary" disabled={busyId === invitation.id} onClick={() => respond(invitation, 'DECLINE')}>Decline</Button>
                       <Button disabled={busyId === invitation.id} onClick={() => respond(invitation, 'ACCEPT')}>Accept invitation</Button>
                     </div>
-                  ) : invitation.status === 'ACCEPTED' ? (
+                  ) : invitation.status === 'ACCEPTED' && Boolean(invitation.has_access) ? (
                     <Link href={`/projects/${invitation.project_id}`} className="text-sm font-medium text-blue-600 hover:text-blue-700">Open project →</Link>
+                  ) : invitation.status === 'ACCEPTED' ? (
+                    <span className="text-sm text-gray-500">You no longer have access to this project.</span>
                   ) : null}
                 </div>
               </Card>

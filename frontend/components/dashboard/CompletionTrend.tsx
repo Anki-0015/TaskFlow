@@ -18,7 +18,9 @@ const longDay = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'num
 /** Daily completed-task bars for the last N days. Single series: no legend, the title names it. */
 export default function CompletionTrend({ data }: { data: TrendPoint[] }) {
   const [active, setActive] = useState<number | null>(null);
-  const max = Math.max(1, ...data.map((point) => point.count));
+  // The busiest day's real count (may be 0); the axis needs a minimum of 1 to scale bars.
+  const busiest = data.reduce((most, point) => Math.max(most, point.count), 0);
+  const max = Math.max(1, busiest);
   const total = data.reduce((sum, point) => sum + point.count, 0);
   // Round the axis top to a friendly number so the single gridline reads cleanly.
   const axisMax = max <= 4 ? max : Math.ceil(max / 5) * 5;
@@ -39,7 +41,9 @@ export default function CompletionTrend({ data }: { data: TrendPoint[] }) {
           <div className="dash-gridline border-t" />
         </div>
 
-        <div className="relative flex h-[140px] items-end" role="img" aria-label={`${total} tasks completed in the last ${data.length} days. Busiest day: ${max} completed.`}>
+        <div className="relative flex h-[140px] items-end" role="group" aria-label={total === 0
+          ? `No tasks completed in the last ${data.length} days.`
+          : `${total} tasks completed in the last ${data.length} days. Busiest day: ${busiest} completed.`}>
           {data.map((point, index) => {
             const barHeight = point.count === 0 ? 2 : Math.max(6, (point.count / axisMax) * height);
             return (

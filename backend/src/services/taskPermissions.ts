@@ -10,3 +10,25 @@ export function assertCanChangeTaskStatus(role: ProjectTaskRole, nextStatus: str
   if (role === 'MEMBER') throw new Error('Members can only move tasks to In Progress.');
   throw new Error('You do not have permission to change this task status.');
 }
+
+interface TaskOwnership {
+  created_by: number;
+  assigned_to?: number | null;
+  status: string;
+}
+
+/**
+ * Managers may edit any task. Members may edit open tasks they created or are
+ * assigned to. Viewers may not edit tasks.
+ */
+export function canEditTask(role: ProjectTaskRole, task: TaskOwnership, userId: number): boolean {
+  if (role === 'MANAGER') return true;
+  if (role !== 'MEMBER' || task.status === 'COMPLETED') return false;
+  return Number(task.created_by) === userId || Number(task.assigned_to) === userId;
+}
+
+/** Managers may delete any task; members only open tasks they created themselves. */
+export function canDeleteTask(role: ProjectTaskRole, task: TaskOwnership, userId: number): boolean {
+  if (role === 'MANAGER') return true;
+  return role === 'MEMBER' && task.status !== 'COMPLETED' && Number(task.created_by) === userId;
+}

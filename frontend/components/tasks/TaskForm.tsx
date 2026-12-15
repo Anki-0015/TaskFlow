@@ -3,6 +3,7 @@
 import { useEffect, useState, FormEvent } from 'react';
 import { Task, Project, ProjectMember } from '@/types';
 import { TaskService } from '@/services/task.service';
+import { ProjectService } from '@/services/project.service';
 import { showToast } from '@/components/ui/Toast';
 import Modal from '@/components/ui/Modal';
 import Input from '@/components/ui/Input';
@@ -18,11 +19,17 @@ interface TaskFormProps {
   initial?: Task | null;
   projects: Project[];
   defaultProjectId?: number;
+  /** Members of the task's project. When omitted, the form loads members for the selected project itself. */
   members?: ProjectMember[];
   allowProjectSelection?: boolean;
 }
 
-function getFormValues(initial: TaskFormProps['initial'], defaultProjectId: number | undefined, projects: Project[]) {
+function getFormValues(
+  initial: TaskFormProps['initial'],
+  defaultProjectId: number | undefined,
+  projects: Project[],
+  members: ProjectMember[],
+) {
   const projectId = String(initial?.project_id || defaultProjectId || projects[0]?.id || '');
   const project = projects.find((item) => String(item.id) === projectId);
   const projectStart = project?.start_date?.slice(0, 10);
@@ -40,7 +47,29 @@ function getFormValues(initial: TaskFormProps['initial'], defaultProjectId: numb
     priority: initial?.priority || 'MEDIUM',
     status: initial?.status || 'TODO',
     due_date: dueDate,
-    assigned_to: String(initial?.assigned_to || ''),
+    // If the assignee is no longer a project member, show and submit "Unassigned" consistently.
+    assigned_to: initial?.assigned_to && (members.length === 0 || members.some((m) => m.id === initial.assigned_to))
+      ? String(initial.assigned_to)
+      : '',
+  };
+}
+
+type FormValues = ReturnType<typeof getFormValues>;
+
+/** Viewers cannot work on tasks, so they are never assignees. */
+function assignableMembers(members: ProjectMember[] | undefined): ProjectMember[] {
+  return (members ?? []).filter((member) => member.role !== 'VIEWER');
+}
+
+function toPayload(form: FormValues, isEdit: boolean): Partial<Task> {
+  return {
+    project_id:  Number(form.project_id),
+    title:       form.title.trim(),
+    description: form.description || null,
+    priority:    form.priority as Task['priority'],
+    status:      isEdit ? form.status as Task['status'] : 'TODO',
+    due_date:    form.due_date || null,
+    assigned_to: form.assigned_to ? Number(form.assigned_to) : null,
   };
 }
 
@@ -51,12 +80,16 @@ export default function TaskForm({
   initial,
   projects,
   defaultProjectId,
-  members = [],
+  members: membersProp,
   allowProjectSelection = true,
 }: TaskFormProps) {
   const isEdit = Boolean(initial);
+  const [loadedMembers, setLoadedMembers] = useState<{ projectId: string; members: ProjectMember[] } | null>(null);
 
-  const [form, setForm] = useState(() => getFormValues(initial, defaultProjectId, projects));
+  const [form, setForm] = useState(() => getFormValues(initial, defaultProjectId, projects, assignableMembers(membersProp)));
+  // The values the form opened with; an edit only sends fields that differ from these,
+  // so it cannot undo changes another person made to other fields meanwhile.
+  const [baseline, setBaseline] = useState<FormValues>(form);
   const [loading, setLoading] = useState(false);
   const [error,   setError]   = useState('');
   const projectRangesKey = projects.map((project) => `${project.id}:${project.start_date || ''}:${project.end_date || ''}`).join('|');
@@ -64,11 +97,38 @@ export default function TaskForm({
   // Reset when the form opens or its task/project date ranges change; the range key avoids resets caused only by a new array identity.
   useEffect(() => {
     if (!isOpen) return;
+    const values = getFormValues(initial, defaultProjectId, projects, assignableMembers(membersProp));
     // eslint-disable-next-line react-hooks/set-state-in-effect -- Resetting form fields when the modal opens.
-    setForm(getFormValues(initial, defaultProjectId, projects));
+    setForm(values);
+    setBaseline(values);
     setError('');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- See the comment above the effect.
   }, [isOpen, initial?.id, defaultProjectId, projectRangesKey]);
+
+  // Without a members prop (Dashboard, All tasks) load members of the selected project,
+  // so the assignee can be chosen on create and changed or cleared when moving a task.
+  useEffect(() => {
+    if (!isOpen || membersProp || !form.project_id) return;
+    let cancelled = false;
+    const projectId = form.project_id;
+    ProjectService.getMembers(Number(projectId))
+      .then((res) => {
+        if (cancelled) return;
+        const list = (res.success && res.data ? res.data : []).filter((member) => member.role !== 'VIEWER');
+        setLoadedMembers({ projectId, members: list });
+        // An assignee who is not in this project's team cannot be kept.
+        setForm((prev) => prev.project_id === projectId && prev.assigned_to && !list.some((m) => String(m.id) === prev.assigned_to)
+          ? { ...prev, assigned_to: '' }
+          : prev);
+      })
+      .catch(() => { if (!cancelled) setLoadedMembers({ projectId, members: [] }); });
+    return () => { cancelled = true; };
+  }, [isOpen, membersProp, form.project_id]);
+
+  // Viewers cannot work on tasks, so they are not offered as assignees.
+  const members = (membersProp
+    ?? (loadedMembers && loadedMembers.projectId === form.project_id ? loadedMembers.members : []))
+    .filter((member) => member.role !== 'VIEWER');
 
   const selectedProject = projects.find((project) => String(project.id) === form.project_id);
   const projectStartDate = selectedProject?.start_date?.slice(0, 10);
@@ -108,19 +168,25 @@ export default function TaskForm({
 
     setLoading(true);
     try {
-      const payload = {
-        project_id:  Number(form.project_id),
-        title:       form.title.trim(),
-        description: form.description || null,
-        priority:    form.priority as Task['priority'],
-        status:      isEdit ? form.status as Task['status'] : 'TODO',
-        due_date:    form.due_date || null,
-        assigned_to: form.assigned_to ? Number(form.assigned_to) : null,
-      };
-
-      const res = isEdit
-        ? await TaskService.update(initial!.id, payload)
-        : await TaskService.create(payload);
+      const payload = toPayload(form, isEdit);
+      let res;
+      if (isEdit) {
+        const original = toPayload(baseline, true);
+        // A stale assignee is shown as "Unassigned"; make sure saving clears it on the server too.
+        if (!form.assigned_to && initial!.assigned_to) original.assigned_to = initial!.assigned_to;
+        const changes = Object.fromEntries(
+          (Object.keys(payload) as (keyof typeof payload)[])
+            .filter((key) => payload[key] !== original[key])
+            .map((key) => [key, payload[key]]),
+        ) as Partial<Task>;
+        if (Object.keys(changes).length === 0) {
+          onClose();
+          return;
+        }
+        res = await TaskService.update(initial!.id, { ...changes, expected_version: initial!.version });
+      } else {
+        res = await TaskService.create(payload);
+      }
 
       if (res.success && res.data) {
         showToast(isEdit ? 'Task updated.' : 'Task created.', 'success');
